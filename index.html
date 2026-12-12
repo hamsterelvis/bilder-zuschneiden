@@ -300,6 +300,18 @@ async function addFiles(files){
   renderGrid();
   if(bad)toast(`${bad} Datei${bad>1?'en':''} konnte${bad>1?'n':''} nicht gelesen werden.`);
 }
+/* Chrome/Edge: Dateien mit Ordnerbezug öffnen, damit beim Sichern der Ordner der Originale vorgeschlagen wird */
+const hasFS=typeof showOpenFilePicker=='function'&&typeof showDirectoryPicker=='function'&&window.top===window;
+let srcHandle=null;
+async function fsOpen(){
+  try{
+    const hs=await showOpenFilePicker({id:'bz-open',multiple:true,types:[{description:'Bilder',accept:{'image/*':['.jpg','.jpeg','.png','.webp','.gif','.heic','.heif','.bmp','.tif','.tiff']}}]});
+    if(hs.length)srcHandle=hs[0];
+    addFiles(await Promise.all(hs.map(h=>h.getFile())));
+  }catch(e){if(e&&e.name!='AbortError'){hasFSfail=true;$('#file').click()}}
+}
+let hasFSfail=false;
+$('#file').addEventListener('click',e=>{if(hasFS&&!hasFSfail){e.preventDefault();fsOpen()}});
 $('#file').addEventListener('change',e=>{addFiles(e.target.files);e.target.value=''});
 $('#pickLbl').addEventListener('keydown',e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();$('#file').click()}});
 $('#empty').addEventListener('click',()=>$('#file').click());
@@ -308,7 +320,7 @@ let dragN=0;
 addEventListener('dragenter',e=>{if([...e.dataTransfer.types].includes('Files')){dragN++;document.body.classList.add('drag')}});
 addEventListener('dragleave',()=>{if(--dragN<=0){dragN=0;document.body.classList.remove('drag')}});
 addEventListener('dragover',e=>e.preventDefault());
-addEventListener('drop',e=>{e.preventDefault();dragN=0;document.body.classList.remove('drag');if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files)});
+addEventListener('drop',e=>{e.preventDefault();if(hasFS)try{const it=[...e.dataTransfer.items].find(i=>i.kind=='file');it&&it.getAsFileSystemHandle&&it.getAsFileSystemHandle().then(h=>{if(h&&h.kind=='file')srcHandle=h}).catch(()=>{})}catch(err){}dragN=0;document.body.classList.remove('drag');if(e.dataTransfer.files.length)addFiles(e.dataTransfer.files)});
 addEventListener('paste',e=>{const f=[...(e.clipboardData?.files||[])];if(f.length)addFiles(f)});
 
 /* ---------- grid ---------- */
@@ -435,7 +447,8 @@ function showRes(skip){
   if(skip.length){log.style.display='block';log.innerHTML=`<b>Übersprungen, weil kleiner als ${fmt.w} × ${fmt.h}:</b> `+skip.map(s=>esc(s.name)).join(', ')}else log.style.display='none';
   $('#rgrid').innerHTML=results.map((r,i)=>`<figure><img src="${r.url}" alt="${esc(r.name)}" data-r="${i}"><figcaption>${esc(r.name)}</figcaption></figure>`).join('');
   $('#rone').style.display=results.length>1?'':'none';
-  if(canShareFiles){$('#rzip').textContent=results.length>1?'Alle sichern / teilen':'Bild sichern / teilen';$('#rone').textContent='Als ZIP sichern';$('#rhint').textContent='„Alle sichern“ öffnet das Teilen-Menü: dort „Bilder sichern“ (Fotos) oder „In Dateien sichern“ wählen. Ein einzelnes Bild antippen, um nur dieses zu sichern.'}
+  if(hasFS){$('#rone').style.display='';$('#rzip').textContent='Im Ordner der Originale sichern';$('#rone').textContent='Als ZIP sichern';$('#rhint').textContent='Der Ordner der Originale ist schon vorgeschlagen, nur noch bestätigen. Ein einzelnes Bild antippen, um nur dieses zu sichern.'}
+  else if(canShareFiles){$('#rzip').textContent=results.length>1?'Alle sichern / teilen':'Bild sichern / teilen';$('#rone').textContent='Als ZIP sichern';$('#rhint').textContent='„Alle sichern“ öffnet das Teilen-Menü: dort „Bilder sichern“ (Fotos) oder „In Dateien sichern“ wählen. Ein einzelnes Bild antippen, um nur dieses zu sichern.'}
   else{$('#rzip').textContent=results.length>1?'Alle als ZIP sichern':'Bild sichern';$('#rone').textContent='Einzeln sichern'}
   $('#res').classList.add('on');$('#res').scrollTop=0;
 }
@@ -457,12 +470,23 @@ async function save(filename,data){
   return download(filename,data);
 }
 const zipName=()=>`zugeschnitten_${full?ratio(fmt.w,fmt.h).replace(':','x'):fmt.w+'x'+fmt.h}.zip`;
+async function saveToFolder(){
+  let dir;
+  try{dir=await showDirectoryPicker({id:'bz-save',mode:'readwrite',startIn:srcHandle||'pictures'})}
+  catch(e){if(e&&e.name=='AbortError')return;try{dir=await showDirectoryPicker({mode:'readwrite'})}catch(e2){if(e2&&e2.name!='AbortError')toast('Ordner nicht erreichbar.');return}}
+  $('#rzip').disabled=$('#rone').disabled=true;let n=0;
+  try{for(const r of results){const fh=await dir.getFileHandle(r.name,{create:true});const w=await fh.createWritable();await w.write(r.blob);await w.close();n++}
+    toast(`${n} Bild${n==1?'':'er'} im Ordner „${dir.name}“ gesichert.`)}
+  catch(e){toast(`Fehler beim Sichern (${n} von ${results.length} gesichert).`)}
+  finally{$('#rzip').disabled=$('#rone').disabled=false}
+}
 async function saveZip(){
   $('#rzip').disabled=$('#rone').disabled=true;
   try{const z=await zip(results);if(download(zipName(),z))toast('ZIP gesichert (Downloads). Zum Entpacken antippen bzw. doppelklicken.')}
   finally{$('#rzip').disabled=$('#rone').disabled=false}
 }
 $('#rzip').onclick=async()=>{
+  if(hasFS){await saveToFolder();return}
   if(canShareFiles){
     const r=await share(results);
     if(r===true){toast('Fertig.');return}
@@ -472,6 +496,7 @@ $('#rzip').onclick=async()=>{
   await saveZip();
 };
 $('#rone').onclick=async()=>{
+  if(hasFS){await saveZip();return}
   if(canShareFiles){await saveZip();return}
   for(const r of results){if(!download(r.name,r.blob))break;await new Promise(f=>setTimeout(f,400))}
 };
