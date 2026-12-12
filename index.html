@@ -218,17 +218,18 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const BASE=[
   {id:'std',name:'Standard',w:1920,h:1080,tag:'klein'},
   {id:'gross',name:'Groß',w:1600,h:1067,tag:'klein'},
-  {id:'nl',name:'Newsletter',w:1000,h:563,tag:'kleinNL'},
+  {id:'nl',name:'Newsletter',w:800,h:534,tag:'kleinNL'},
   {id:'quad',name:'Quadrat',w:1080,h:1080,tag:'klein'},
   {id:'hoch',name:'Instagram hoch',w:1080,h:1350,tag:'klein'}
 ];
 const store={get(k,d){try{const v=localStorage.getItem('bz.'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('bz.'+k,JSON.stringify(v))}catch(e){}}};
 let own=store.get('own',[]);
 let fmt=store.get('fmt',{w:1920,h:1080,tag:'klein',id:'std'});
+{const b=BASE.find(x=>x.id==fmt.id);if(b)fmt={id:b.id,w:b.w,h:b.h,tag:b.tag,name:b.name}}
 let anchor=store.get('anchor',0.5);
 let up=store.get('up',false);
 let qual=store.get('qual',95);
-let full=store.get('full',true);
+let full=store.get('full',false);
 let items=[];let uid=0;let results=[];
 const canShareFiles=(()=>{try{return navigator.maxTouchPoints>1&&!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[new File([new Blob(['x'],{type:'image/jpeg'})],'t.jpg',{type:'image/jpeg'})]}))}catch(e){return false}})();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
@@ -392,19 +393,36 @@ addEventListener('keydown',e=>{
 /* ---------- export ---------- */
 const cv=document.createElement('canvas');const cx=cv.getContext('2d');
 function toBlob(q){return new Promise((r,j)=>cv.toBlob(b=>b?r(b):j(new Error('Bild konnte nicht erzeugt werden')),'image/jpeg',q))}
-const LIMIT=3e6; // jede Datei unter 3 MB
+const LIMIT=3e6-100; // jede Datei unter 3 MB
 function draw(it,w,h){
   cv.width=w;cv.height=h;const c=crop(it);
   cx.imageSmoothingEnabled=true;cx.imageSmoothingQuality='high';
   cx.fillStyle='#fff';cx.fillRect(0,0,w,h);
-  // step down large reductions for sharper results
+  // wie Photoshop „Bicubic schärfer“: in Schritten von höchstens 2× verkleinern, danach leicht nachschärfen
   let src=it.img,sx=c.x,sy=c.y,sw=c.cw,sh=c.ch;
-  if(sw/w>2.5){
-    const t=document.createElement('canvas');t.width=Math.round(w*2);t.height=Math.round(h*2);
-    const tx=t.getContext('2d');tx.imageSmoothingQuality='high';tx.drawImage(src,sx,sy,sw,sh,0,0,t.width,t.height);
+  while(sw/w>2){
+    const t=document.createElement('canvas');t.width=Math.max(w,Math.round(sw/2));t.height=Math.max(h,Math.round(sh/2));
+    const tx=t.getContext('2d');tx.imageSmoothingEnabled=true;tx.imageSmoothingQuality='high';tx.drawImage(src,sx,sy,sw,sh,0,0,t.width,t.height);
     src=t;sx=0;sy=0;sw=t.width;sh=t.height;
   }
   cx.drawImage(src,sx,sy,sw,sh,0,0,w,h);
+  if(c.cw/w>1.3)sharpen(w,h,.35);
+}
+function sharpen(w,h,a){
+  const id=cx.getImageData(0,0,w,h),d=id.data,o=new Uint8ClampedArray(d),r=w*4;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*r+x*4;
+    for(let k=0;k<3;k++){const v=o[i+k];d[i+k]=v+a*(4*v-o[i+k-4]-o[i+k+4]-o[i+k-r]-o[i+k+r])}}
+  cx.putImageData(id,0,0);
+}
+/* 300 Pixel/Zoll in den JPEG-Kopf schreiben (wie in Photoshop eingestellt) */
+async function setDpi(blob,dpi=300){
+  const u=new Uint8Array(await blob.arrayBuffer());
+  if(u[0]!=0xFF||u[1]!=0xD8)return blob;
+  if(u[2]==0xFF&&u[3]==0xE0&&u[6]==0x4A&&u[7]==0x46&&u[8]==0x49&&u[9]==0x46){
+    u[13]=1;u[14]=dpi>>8;u[15]=dpi&255;u[16]=dpi>>8;u[17]=dpi&255;return new Blob([u],{type:'image/jpeg'});
+  }
+  const app0=new Uint8Array([0xFF,0xE0,0,16,0x4A,0x46,0x49,0x46,0,1,1,1,dpi>>8,dpi&255,dpi>>8,dpi&255,0,0]);
+  return new Blob([u.subarray(0,2),app0,u.subarray(2)],{type:'image/jpeg'});
 }
 async function render(it){
   const o=outSize(it);let w=o.w,h=o.h,q=qual;
@@ -416,6 +434,7 @@ async function render(it){
     const k=Math.max(.5,Math.sqrt(LIMIT/blob.size)*.96);w=Math.round(w*k);h=Math.round(h*k);
     draw(it,w,h);blob=await toBlob(q/100);
   }
+  blob=await setDpi(blob);
   return{blob,w,h,q,reduced:w<o.w,lowered:q<qual};
 }
 $('#go').onclick=async()=>{
