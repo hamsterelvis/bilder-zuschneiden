@@ -150,7 +150,7 @@ footer{position:fixed;left:0;right:0;bottom:0;background:color-mix(in srgb,var(-
       <span class="seg" id="anchor"><button data-a="0">Oben</button><button data-a="0.5">Mitte</button><button data-a="1">Unten</button></span></span>
     <input type="checkbox" id="full" hidden>
     <label class="tog" id="upLbl"><input type="checkbox" id="up"> Kleinere Bilder vergrößern</label>
-    <label class="q">Qualität <input type="range" id="qual" min="60" max="100" step="1"> <span id="qv" class="num"></span></label>
+    <span><span class="lab">Qualität</span> <span class="seg" id="qual"><button data-q="100">Maximal</button><button data-q="95">Sehr hoch</button><button data-q="90">Hoch</button></span></span>
   </div>
 </div>
 
@@ -211,6 +211,7 @@ footer{position:fixed;left:0;right:0;bottom:0;background:color-mix(in srgb,var(-
 <div id="sheet"><div><p id="smsg"></p><div class="r"><button id="sno">Abbrechen</button><button id="syes" class="go" style="min-height:44px">OK</button></div></div></div>
 <div id="toast" role="status"></div>
 
+<script src="jpeg444.js"></script>
 <script>
 {
 const $=s=>document.querySelector(s);
@@ -226,7 +227,7 @@ let fmt=store.get('fmt',{w:1920,h:1080,tag:'klein',id:'std'});
 {const b=BASE.find(x=>x.id==fmt.id);if(b)fmt={id:b.id,w:b.w,h:b.h,tag:b.tag,name:b.name};else if(fmt.id=='quad'||fmt.id=='hoch')fmt={id:'std',w:1920,h:1080,tag:'klein',name:'Standard'}}
 let anchor=store.get('anchor',0.5);
 let up=store.get('up',false);
-let qual=store.get('qual',95);
+let qual=store.get('qual2',100);
 const full=false;
 let items=[];let uid=0;let results=[];
 const canShareFiles=(()=>{try{return navigator.maxTouchPoints>1&&!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[new File([new Blob(['x'],{type:'image/jpeg'})],'t.jpg',{type:'image/jpeg'})]}))}catch(e){return false}})();
@@ -264,7 +265,7 @@ function renderAnchor(){document.querySelectorAll('#anchor button').forEach(b=>b
 $('#anchor').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;anchor=+b.dataset.a;store.set('anchor',anchor);items.forEach(it=>{it.cx=.5;it.cy=anchor;it.z=1;it.edited=false});renderAnchor();renderGrid()});
 $('#full').checked=full;$('#upLbl').style.display=full?'none':'';
 $('#up').checked=up;$('#up').onchange=e=>{up=e.target.checked;store.set('up',up);renderGrid()};
-$('#qual').value=qual;$('#qv').textContent=qual+' %';$('#qual').oninput=e=>{qual=+e.target.value;$('#qv').textContent=qual+' %';store.set('qual',qual)};
+const setQ=()=>$('#qual').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.q==qual));setQ();$('#qual').onclick=e=>{const b=e.target.closest('[data-q]');if(!b)return;qual=+b.dataset.q;store.set('qual2',qual);setQ()};
 
 /* ---------- geometry ---------- */
 // crop in source pixels for an item at current format
@@ -424,15 +425,16 @@ async function setDpi(blob,dpi=300){
 }
 async function render(it){
   const o=outSize(it);let w=o.w,h=o.h,q=qual;
-  draw(it,w,h);let blob=await toBlob(q/100);
-  // 1. Qualität senken, aber nicht unter 80 %
-  while(blob.size>=LIMIT&&q>80){q=Math.max(80,q-4);blob=await toBlob(q/100)}
+  // eigener Encoder: 4:4:4 wie Photoshop, 300 dpi, sRGB-Profil
+  const enc=async()=>{await new Promise(r=>setTimeout(r,0));return window.JPEG444?JPEG444.encode(cx.getImageData(0,0,w,h),q,300):setDpi(await toBlob(q/100))};
+  draw(it,w,h);let blob=await enc();
+  // 1. Qualität in kleinen Schritten senken, aber nicht unter 80 %
+  while(blob.size>=LIMIT&&q>80){q=Math.max(80,q-(q>95?1:3));blob=await enc()}
   // 2. erst dann Auflösung verringern
   while(blob.size>=LIMIT&&w>64){
     const k=Math.max(.5,Math.sqrt(LIMIT/blob.size)*.96);w=Math.round(w*k);h=Math.round(h*k);
-    draw(it,w,h);blob=await toBlob(q/100);
+    draw(it,w,h);blob=await enc();
   }
-  blob=await setDpi(blob);
   return{blob,w,h,q,reduced:w<o.w,lowered:q<qual};
 }
 $('#go').onclick=async()=>{
@@ -459,7 +461,7 @@ let nRed=0,nLow=0;
 function showRes(skip){
   $('#rtitle').textContent=`${results.length} Bild${results.length==1?'':'er'} zugeschnitten`;
   const mb=results.reduce((a,r)=>a+r.blob.size,0)/1048576;
-  $('#rsub').textContent=`${full?'Seitenverhältnis '+ratio(fmt.w,fmt.h)+' · volle Auflösung':fmt.w+' × '+fmt.h+' Pixel'} · JPEG bis ${qual} % · jedes Bild unter 3 MB · zusammen ${mb.toFixed(1).replace('.',',')} MB`+(nRed?` · ${nRed} Bild${nRed>1?'er':''} etwas verkleinert, damit es unter 3 MB bleibt`:'')+(nLow?` · ${nLow}× Qualität leicht gesenkt`:'');
+  $('#rsub').textContent=`${full?'Seitenverhältnis '+ratio(fmt.w,fmt.h)+' · volle Auflösung':fmt.w+' × '+fmt.h+' Pixel'} · JPEG ${qual} %, volle Farbauflösung · jedes Bild unter 3 MB · zusammen ${mb.toFixed(1).replace('.',',')} MB`+(nRed?` · ${nRed} Bild${nRed>1?'er':''} etwas verkleinert, damit es unter 3 MB bleibt`:'')+(nLow?` · ${nLow}× Qualität leicht gesenkt`:'');
   const log=$('#log');
   if(skip.length){log.style.display='block';log.innerHTML=`<b>Übersprungen, weil kleiner als ${fmt.w} × ${fmt.h}:</b> `+skip.map(s=>esc(s.name)).join(', ')}else log.style.display='none';
   $('#rgrid').innerHTML=results.map((r,i)=>`<figure><img src="${r.url}" alt="${esc(r.name)}" data-r="${i}"><figcaption>${esc(r.name)}</figcaption></figure>`).join('');
